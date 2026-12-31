@@ -43,7 +43,9 @@ There is no daemon. Everything that has to be known is in the locks of the kerne
 
 **The kernel holds the slot.** A lock file that says "taken" stays behind after a crash, and then somebody has to decide whether it is stale. A `flock` cannot be stale. The text in the file is there to tell people who the holder is, and for the one case below.
 
-**A command can outlive its `runslot`.** With KILL, `runslot` has no chance to end its command. The lock is free then, but the build still runs. So the file also names the process that does the work. Whoever gets the lock next looks for it, keeps the lock, and waits for its end.
+**A command can outlive its `runslot`.** With KILL, `runslot` has no chance to end its command. The lock is free then, but the build still runs. So the file also names the process that does the work. Whoever gets the lock next looks for it, keeps the lock, and waits for its end. That `runslot` may still look alive then, because the kernel lets go of its locks a moment before it ends. So having the lock is the proof that it is gone, not the list of processes.
+
+**A command is written down before it runs.** Otherwise a fast command could look for its own `runslot` in the file before that is in there, and a `runslot` that is killed right after the start would leave a command that nobody knows of. So the new process says who it is, and turns into the command once it hears that this is in the file. If `runslot` ends before that, so does the new process.
 
 **A thread waits for the lock.** `flock` has no time limit, and trying again and again would be slow and unfair. So a thread sleeps in the kernel, which wakes it up in order and without delay, and the main thread watches the clock.
 

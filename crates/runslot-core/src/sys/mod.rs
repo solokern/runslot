@@ -3,6 +3,7 @@
 //! | File | What |
 //! | --- | --- |
 //! | `dir` | Folders as handles: `openat`, `fstatat`, `unlinkat` |
+//! | `gate` | A process that waits until it has been noted: `pre_exec` and a socket pair |
 //! | `group` | Process groups: `kill`, `waitid` |
 //! | `signals` | Signals as readable bytes: `sigaction` and a socket pair |
 //! | `macos` | Mach memory statistics, `proc_pidinfo`, `kqueue` |
@@ -13,6 +14,7 @@
 //! `FileExt::read_at` (pread).
 
 mod dir;
+mod gate;
 mod group;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -21,6 +23,7 @@ mod macos;
 mod signals;
 
 pub(crate) use dir::{Dir, Entry, Kind};
+pub(crate) use gate::spawn_noted;
 pub(crate) use group::{Group, has_exited};
 pub(crate) use signals::{Signals, Wake};
 
