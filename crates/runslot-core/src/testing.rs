@@ -1,12 +1,26 @@
-//! A folder of its own for every test.
+//! A folder of its own for every test, and a process to watch.
 
 #![forbid(unsafe_code)]
 
+use crate::Process;
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::{Child, Command},
     sync::atomic::{AtomicU32, Ordering},
+    thread,
+    time::Duration,
 };
+
+/// A `sleep` that has started. On Linux, a new process can have the name of its parent for a moment.
+pub(crate) fn sleeper() -> Child {
+    let child = Command::new("sleep").arg("30").spawn().unwrap();
+    let name = || Process::find(child.id()).unwrap().name();
+    while name().as_deref() != Some("sleep") {
+        thread::sleep(Duration::from_millis(2));
+    }
+    child
+}
 
 pub(crate) struct Scratch(PathBuf);
 

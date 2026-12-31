@@ -10,11 +10,17 @@ mod common;
 
 use common::{Home, Ran, is_alive, send, until};
 use serde_json::json;
-use std::process::Command;
+use std::{fs, process::Command};
 
 /// Somebody to own a lease.
 fn owner() -> std::process::Child {
-    Command::new("sleep").arg("60").spawn().unwrap()
+    let owner = Command::new("sleep").arg("60").spawn().unwrap();
+    if cfg!(target_os = "linux") {
+        // For a moment, a new process can still have the name of this test.
+        let name = format!("/proc/{}/comm", owner.id());
+        until("sleep", || fs::read_to_string(&name).unwrap() == "sleep\n");
+    }
+    owner
 }
 
 #[test]
@@ -91,13 +97,17 @@ fn the_shell_is_the_owner_unless_somebody_else_is() {
 fn leases_end_with_their_time() {
     let home = Home::new();
     home.configure("[pools]\nports = 2");
-    let acquire = ["lease", "acquire", "ports", "--ttl", "0.3"];
-    for code in [0, 0, 75] {
-        assert_eq!(home.run(&acquire).code, code);
+    let acquire = |ttl| home.run(&["lease", "acquire", "ports", "--ttl", ttl]);
+    // These outlast the next calls, however long a busy computer takes to start them.
+    let ids = ["600", "600"].map(|ttl| acquire(ttl).out);
+    assert_eq!(acquire("600").code, 75);
+    for id in ids {
+        assert_eq!(home.run(&["lease", "release", id.trim()]).code, 0);
     }
-    until("the end of the leases", || {
+    assert_eq!(acquire("0.01").code, 0);
+    until("the end of the lease", || {
         let dry = home.run(&["lease", "prune", "--dry-run", "--json"]).json();
-        dry["leases"].as_array().unwrap().len() == 2
+        dry["leases"].as_array().unwrap().len() == 1
     });
     let pruned = home.run(&["lease", "prune", "ports", "--json"]).json();
     assert_eq!(pruned["leases"][0]["state"], "expired");

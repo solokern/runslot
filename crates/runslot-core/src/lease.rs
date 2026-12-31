@@ -350,8 +350,8 @@ impl Bell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Scratch;
-    use std::{process::Command, thread, time::Instant};
+    use crate::testing::{Scratch, sleeper};
+    use std::{thread, time::Instant};
 
     fn pool(scratch: &Scratch) -> Pool {
         let state = StateDir::open(&scratch.path().join("state")).unwrap();
@@ -407,7 +407,7 @@ mod tests {
     fn a_lease_ends_with_its_owner_or_its_time() {
         let scratch = Scratch::new();
         let pool = pool(&scratch);
-        let mut owner = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut owner = sleeper();
         let request = LeaseRequest {
             owner: Process::find(owner.id()).unwrap(),
             ttl: None,
@@ -425,13 +425,16 @@ mod tests {
         assert_eq!(pool.prune(false).unwrap().len(), 1);
         assert_eq!(pool.leases().unwrap(), []);
 
-        let short = LeaseRequest {
-            ttl: Some(Duration::from_millis(60)),
+        let lasting = |ttl| LeaseRequest {
+            ttl: Some(ttl),
             ..for_me()
         };
-        let lease = try_acquire(&pool, &short, 1).unwrap();
-        assert!(lease.is_live());
-        thread::sleep(Duration::from_millis(80));
+        // Two leases, because a busy computer can use up any short time before the next line.
+        let long = try_acquire(&pool, &lasting(Duration::from_secs(600)), 1).unwrap();
+        assert!(long.is_live());
+        pool.release(&long.id).unwrap();
+        let lease = try_acquire(&pool, &lasting(Duration::from_millis(1)), 1).unwrap();
+        thread::sleep(Duration::from_millis(5));
         assert_eq!(lease.state(), LeaseState::Expired);
         // Nobody had to clean up.
         assert!(try_acquire(&pool, &for_me(), 1).is_ok());
