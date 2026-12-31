@@ -1,0 +1,21 @@
+[package]
+name = "runslot-core"
+description = "Library behind runslot: kernel lock slots, memory admission, leases that end with their owner, event-driven file waits and safe cache eviction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

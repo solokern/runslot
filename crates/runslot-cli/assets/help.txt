@@ -1,0 +1,35 @@
+runslot - share one computer between many builds and agents
+
+  runslot run [options] -- <cmd> [args...]       wait for a slot and for memory, then run it
+  runslot status [--json]                        memory, load, who holds which slot or lease
+  runslot wait --file <path> --contains <text>   until a text is in a log: --new, --timeout 600
+  runslot lease acquire <pool> [lease options]   take a seat in a pool, prints the lease id
+  runslot lease release <id>                     give it back. Also: status, prune [--dry-run]
+  runslot sim lease [--device <name>]            a booted iOS simulator, prints its UDID (macOS)
+  runslot sim release <udid> [--keep-booted]     also: status, prune [--all] [--dry-run]
+  runslot gc [options]                           remove what caches did not use for longest
+  runslot init [--host <name>]                   rules for claude, codex, cursor, or a skill
+  runslot config --show                          settings in effect, and who set them
+  runslot agent-guide, runslot --schema          the same rules as plain text; JSON Schema
+
+Options of run
+  --slot <name>          only one command at a time per slot, can be repeated (build)
+  --no-slot              only wait for memory
+  --wait <sec>           how long to wait for the slot and for memory (1800)
+  --timeout <sec>        stop the command and all it started after this time (0: never)
+  --kill-after <sec>     grace between TERM and KILL (5)
+  --min-free-mem <pct>   memory that must be available (10)
+  --max-load <n>         highest load average to start at (0: any)
+  --env <NAME=value>     a variable for the command, can be repeated
+Options of lease acquire and sim lease
+  --max <n>              seats in the pool, or booted simulators (1)
+  --pid <pid>            the lease ends with this process (the shell that calls runslot)
+  --ttl <sec>            it also ends after this time;  --wait <sec>  for a free seat (0)
+Options of gc
+  --dir <path>           a cache, can be repeated;  --dry-run  only say what would go
+  --max-gb <n>, --max-age-days <n>               what may stay
+  --whole-entries        keep or remove each direct child as a whole
+Everywhere: --json, --state-dir <dir>, -h, --help, -V, --version
+
+Exit code: the command's own. 75 something was in the way for too long and nothing ran.
+124 timeout. From runslot itself: 1 failed or not found, 2 usage, 3 refused by a safety rule.

@@ -1,0 +1,30 @@
+# runslot
+
+> runslot is a command-line program for macOS and Linux, written in Rust, that coordinates builds, tests and other heavy commands of several AI coding agents on one computer. Commands take turns in named slots, start only when enough memory is available, and never leave a lock behind. It also waits for text in log files without polling, hands out leases that end with their owner, limits booted iOS simulators, and cleans caches while nothing is being built. No daemon.
+
+- Run something heavy: `runslot run --timeout 900 -- cargo test`. Everything after `--` is one program with its arguments. No shell is involved. Output and exit code are the command's own.
+- Options of `runslot run`: `--slot NAME` (default `build`, can be repeated), `--no-slot`, `--wait SEC` (1800, for slot and memory), `--timeout SEC`, `--kill-after SEC` (5), `--min-free-mem PERCENT` (10), `--max-load N`, `--env NAME=value`.
+- Who holds what, memory and load: `runslot status`.
+- Wait for a line in a log, without `sleep`: `runslot wait --file build.log --contains 'BUILD SUCCEEDED' --contains 'BUILD FAILED' --timeout 900`. `--new` ignores what is already there.
+- Share something for longer than one command: `runslot lease acquire emulator --pid $PPID` prints an id. Options: `--max N`, `--ttl SEC`, `--wait SEC`. Then `runslot lease release ID`. Also `runslot lease status` and `runslot lease prune`.
+- iOS simulators on macOS: `runslot sim lease --device NAME` prints a UDID, `runslot sim release UDID` shuts it down again unless `--keep-booted` is given, `runslot sim prune` shuts down what was left behind, with `--all` everything without a lease.
+- Clean caches: `runslot gc --dir PATH --max-gb N --max-age-days N`, with `--whole-entries` and `--dry-run`. Refuses during builds, never follows links.
+- Rules for agents: `runslot agent-guide`, or `runslot init --host claude|codex|cursor|skill`.
+- Settings in effect and where they come from: `runslot config --show`. A repository's `.runslot.toml` can only suggest a slot and tighten limits.
+- Machine-readable output: `--json` everywhere, described by `runslot --schema`. The report of `runslot run` is the last line of stderr.
+- State: a private folder, `--state-dir DIR` to change it. `--help` and `--version` as usual.
+- Exit codes of its own: 1 failed or not found, 2 usage, 3 refused by a safety rule, 75 something was in the way for too long and nothing ran, 124 timeout, 126 not executable, 127 not found, 128+N signal N.
+- Install: `brew install solokern/tap/runslot` or `cargo install runslot --locked`.
+- License: MIT or Apache-2.0.
+
+## Docs
+
+- [README](https://github.com/solokern/runslot/blob/main/README.md): what it does, benchmark, options, configuration, comparison with flock and pueue
+- [Agent snippet](https://github.com/solokern/runslot/blob/main/crates/runslot-cli/assets/agent-guide.md): text for AGENTS.md or CLAUDE.md, also printed by `runslot agent-guide`
+- [JSON Schema](https://github.com/solokern/runslot/blob/main/schemas/v1.output.schema.json): every field of the `--json` output
+
+## Optional
+
+- [Architecture](https://github.com/solokern/runslot/blob/main/ARCHITECTURE.md): modules and design decisions
+- [Security](https://github.com/solokern/runslot/blob/main/SECURITY.md): what is protected, the security floor, how to verify a release
+- [Benchmark](https://github.com/solokern/runslot/blob/main/benches/README.md): method

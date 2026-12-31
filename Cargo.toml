@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = ["crates/runslot-core", "crates/runslot-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+authors = ["solokern"]
+repository = "https://github.com/solokern/runslot"
+# The Homebrew formula needs one.
+homepage = "https://github.com/solokern/runslot#readme"
+readme = "README.md"
+keywords = ["ai-agents", "lock", "flock", "scheduler", "cli"]
+categories = ["command-line-utilities", "development-tools::build-utils"]
+
+[workspace.dependencies]
+runslot-core = { version = "0.1.0", path = "crates/runslot-core" }
+libc = "0.2.172"
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = "1.0.140"
+toml = { version = "1.0", default-features = false, features = ["std", "parse", "serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+similar_names = "allow"
+# A panic would leave a command running that nobody is watching, so nothing here may panic.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+# Output goes through one writer that tolerates a closed pipe, and only `main` picks the exit code.
+print_stdout = "deny"
+print_stderr = "deny"
+exit = "deny"
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+allow_attributes_without_reason = "deny"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# `dist` builds releases with this profile.
+[profile.dist]
+inherits = "release"

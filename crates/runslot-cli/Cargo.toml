@@ -1,0 +1,28 @@
+[package]
+name = "runslot"
+description = "Local resource coordinator for parallel AI coding agents: one heavy build at a time, memory admission, instant log waits, leases and safe cache cleanup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Compares the program with the documentation of the whole repository, which a package lacks.
+exclude = ["tests/contract.rs"]
+
+[[bin]]
+name = "runslot"
+path = "src/main.rs"
+
+[dependencies]
+runslot-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,428 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/solokern/runslot/main/schemas/v1.output.schema.json",
+  "title": "runslot output, version 1",
+  "description": "One line of JSON per command. New properties may be added, so ignore those you do not know.",
+  "oneOf": [
+    {"$ref": "#/$defs/status"},
+    {"$ref": "#/$defs/run"},
+    {"$ref": "#/$defs/wait"},
+    {"$ref": "#/$defs/acquired"},
+    {"$ref": "#/$defs/released"},
+    {"$ref": "#/$defs/leases"},
+    {"$ref": "#/$defs/pruned"},
+    {"$ref": "#/$defs/simulators"},
+    {"$ref": "#/$defs/gc"},
+    {"$ref": "#/$defs/config"},
+    {"$ref": "#/$defs/busy"},
+    {"$ref": "#/$defs/error"}
+  ],
+  "$defs": {
+    "process": {
+      "type": "object",
+      "description": "A process. The start time tells it from a later one with the same id.",
+      "required": ["pid", "started"],
+      "properties": {
+        "pid": {"type": "integer", "description": "Process id.", "minimum": 0},
+        "started": {"type": "string", "description": "When it started, as the kernel tells it. Only good for comparing."}
+      }
+    },
+    "holder": {
+      "type": "object",
+      "description": "Who holds a slot. This process is runslot itself.",
+      "required": ["pid", "started", "command", "folder", "since_ms", "job"],
+      "properties": {
+        "pid": {"type": "integer", "description": "Process id.", "minimum": 0},
+        "started": {"type": "string", "description": "When it started, as the kernel tells it. Only good for comparing."},
+        "command": {"type": "string", "description": "The first words of the command."},
+        "folder": {"type": "string", "description": "Where it runs."},
+        "since_ms": {"type": "integer", "description": "Since when, in milliseconds since 1970.", "minimum": 0},
+        "job": {
+          "description": "The command itself, once it has started.",
+          "oneOf": [{"type": "null"}, {"$ref": "#/$defs/process"}]
+        }
+      }
+    },
+    "slot": {
+      "type": "object",
+      "description": "A slot.",
+      "required": ["name", "state", "holder"],
+      "properties": {
+        "name": {"type": "string", "description": "Its name."},
+        "state": {
+          "enum": ["free", "held", "orphaned"],
+          "description": "Orphaned: runslot was killed, but its command still runs."
+        },
+        "holder": {
+          "description": "Null if it is free, or if another program than runslot locked the file.",
+          "oneOf": [{"type": "null"}, {"$ref": "#/$defs/holder"}]
+        }
+      }
+    },
+    "lease": {
+      "type": "object",
+      "description": "A lease.",
+      "required": ["id", "seat", "owner", "command", "since_ms", "expires_ms", "simulator", "state"],
+      "properties": {
+        "id": {"type": "string", "description": "For lease release."},
+        "seat": {"type": "integer", "description": "The lowest number that was free, starting at 1.", "minimum": 1},
+        "owner": {"description": "The lease ends with this process.", "$ref": "#/$defs/process"},
+        "command": {"type": "string", "description": "The name of the owner's program."},
+        "since_ms": {"type": "integer", "description": "Since when, in milliseconds since 1970.", "minimum": 0},
+        "expires_ms": {"type": ["integer", "null"], "description": "The lease also ends at this time.", "minimum": 0},
+        "simulator": {
+          "description": "Only for leases of sim lease.",
+          "oneOf": [{"type": "null"}, {"$ref": "#/$defs/leased_simulator"}]
+        },
+        "state": {"enum": ["live", "expired", "orphaned"], "description": "Orphaned: its owner has ended."}
+      }
+    },
+    "leased_simulator": {
+      "type": "object",
+      "description": "The simulator of a lease.",
+      "required": ["udid", "name", "booted_by_runslot"],
+      "properties": {
+        "udid": {"type": "string", "description": "What simctl calls it."},
+        "name": {"type": "string", "description": "What people call it."},
+        "booted_by_runslot": {"type": "boolean", "description": "If true, runslot shuts it down in the end."}
+      }
+    },
+    "pool": {
+      "type": "object",
+      "description": "A pool and its leases.",
+      "required": ["name", "leases"],
+      "properties": {
+        "name": {"type": "string", "description": "Its name. The one of runslot sim is @simulators."},
+        "leases": {
+          "type": "array",
+          "description": "Also those that have ended, until somebody needs the seat.",
+          "items": {"$ref": "#/$defs/lease"}
+        }
+      }
+    },
+    "status": {
+      "type": "object",
+      "description": "runslot status",
+      "required": ["schema_version", "kind", "ok", "memory", "load", "cores", "state_dir", "slots", "pools"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "status"},
+        "ok": {"const": true},
+        "memory": {
+          "type": "object",
+          "description": "In bytes and percent.",
+          "required": ["total_bytes", "free_bytes", "available_bytes", "free_percent", "available_percent"],
+          "properties": {
+            "total_bytes": {
+              "type": "integer",
+              "description": "What this computer has, or what the container may use.",
+              "minimum": 0
+            },
+            "free_bytes": {"type": "integer", "description": "Not used for anything.", "minimum": 0},
+            "available_bytes": {
+              "type": "integer",
+              "description": "What programs can get without swapping. This is what --min-free-mem looks at.",
+              "minimum": 0
+            },
+            "free_percent": {"type": "number", "description": "free_bytes in percent.", "minimum": 0},
+            "available_percent": {"type": "number", "description": "available_bytes in percent.", "minimum": 0}
+          }
+        },
+        "load": {"type": "array", "description": "Load averages of 1, 5 and 15 minutes.", "items": {"type": "number"}},
+        "cores": {"type": "integer", "description": "Processor cores that can be used.", "minimum": 1},
+        "state_dir": {"type": "string", "description": "Where locks and leases are."},
+        "slots": {"type": "array", "description": "Every slot that was ever used.", "items": {"$ref": "#/$defs/slot"}},
+        "pools": {"type": "array", "description": "Every pool with leases.", "items": {"$ref": "#/$defs/pool"}}
+      }
+    },
+    "run": {
+      "type": "object",
+      "description": "runslot run, as the last line of stderr",
+      "required": [
+        "schema_version",
+        "kind",
+        "ok",
+        "exit_code",
+        "signal",
+        "timed_out",
+        "started",
+        "command",
+        "slots",
+        "waited_ms",
+        "duration_ms"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "run"},
+        "ok": {"type": "boolean", "description": "False if the exit code is not 0."},
+        "exit_code": {
+          "type": "integer",
+          "description": "The one of the command, 128 + n after signal n, or 124 to 127.",
+          "minimum": 0
+        },
+        "signal": {"type": ["integer", "null"], "description": "The signal that ended the command.", "minimum": 0},
+        "timed_out": {"type": "boolean", "description": "True if it was stopped after --timeout."},
+        "started": {"type": "boolean", "description": "False if the program could not be started."},
+        "command": {"type": "string", "description": "The first words of the command."},
+        "slots": {"type": "array", "description": "The slots it had.", "items": {"type": "string"}},
+        "waited_ms": {"type": "integer", "description": "For slots and memory.", "minimum": 0},
+        "duration_ms": {"type": "integer", "description": "Of the command itself.", "minimum": 0}
+      }
+    },
+    "wait": {
+      "type": "object",
+      "description": "runslot wait",
+      "required": ["schema_version", "kind", "ok", "file", "timed_out", "matched", "offset", "elapsed_ms"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "wait"},
+        "ok": {"type": "boolean", "description": "False if the exit code is not 0."},
+        "file": {"type": "string", "description": "The file."},
+        "timed_out": {"type": "boolean", "description": "True if nothing was found in time."},
+        "matched": {
+          "type": ["string", "null"],
+          "description": "The text that was found first in the file. Null without --contains."
+        },
+        "offset": {"type": ["integer", "null"], "description": "Where it starts in the file, in bytes.", "minimum": 0},
+        "elapsed_ms": {"type": "integer", "description": "How long it took.", "minimum": 0}
+      }
+    },
+    "acquired": {
+      "type": "object",
+      "description": "runslot lease acquire, runslot sim lease",
+      "required": ["schema_version", "kind", "ok", "lease"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "lease"},
+        "ok": {"const": true},
+        "lease": {"$ref": "#/$defs/lease"}
+      }
+    },
+    "released": {
+      "type": "object",
+      "description": "runslot lease release, runslot sim release",
+      "required": ["schema_version", "kind", "ok", "id", "shut_down"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "released"},
+        "ok": {"const": true},
+        "id": {"type": "string", "description": "The id of the lease."},
+        "shut_down": {"type": "boolean", "description": "True if a simulator was shut down."}
+      }
+    },
+    "leases": {
+      "type": "object",
+      "description": "runslot lease status",
+      "required": ["schema_version", "kind", "ok", "pools"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "leases"},
+        "ok": {"const": true},
+        "pools": {
+          "type": "array",
+          "description": "Every pool with leases, or the one that was asked for.",
+          "items": {"$ref": "#/$defs/pool"}
+        }
+      }
+    },
+    "pruned": {
+      "type": "object",
+      "description": "runslot lease prune, runslot sim prune",
+      "required": ["schema_version", "kind", "ok", "dry_run", "leases", "shut_down"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "pruned"},
+        "ok": {"const": true},
+        "dry_run": {"type": "boolean", "description": "True if nothing was changed."},
+        "leases": {"type": "array", "description": "Leases that had ended.", "items": {"$ref": "#/$defs/lease"}},
+        "shut_down": {
+          "type": "array",
+          "description": "Simulators that were shut down.",
+          "items": {
+            "type": "object",
+            "description": "A simulator.",
+            "required": ["udid", "name"],
+            "properties": {
+              "udid": {"type": "string", "description": "What simctl calls it."},
+              "name": {"type": "string", "description": "What people call it."}
+            }
+          }
+        }
+      }
+    },
+    "simulators": {
+      "type": "object",
+      "description": "runslot sim status",
+      "required": ["schema_version", "kind", "ok", "max", "booted"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "simulators"},
+        "ok": {"const": true},
+        "max": {"type": "integer", "description": "How many may be booted.", "minimum": 0},
+        "booted": {
+          "type": "array",
+          "description": "All booted iOS simulators.",
+          "items": {
+            "type": "object",
+            "description": "A booted simulator.",
+            "required": ["udid", "name", "runtime", "booted", "lease"],
+            "properties": {
+              "udid": {"type": "string", "description": "What simctl calls it."},
+              "name": {"type": "string", "description": "What people call it."},
+              "runtime": {"type": "string", "description": "Such as iOS 26.5."},
+              "booted": {"const": true},
+              "lease": {
+                "description": "Who has it. Null if somebody booted it without runslot.",
+                "oneOf": [{"type": "null"}, {"$ref": "#/$defs/lease"}]
+              }
+            }
+          }
+        }
+      }
+    },
+    "gc": {
+      "type": "object",
+      "description": "runslot gc",
+      "required": ["schema_version", "kind", "ok", "dry_run", "dirs"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "gc"},
+        "ok": {"const": true},
+        "dry_run": {"type": "boolean", "description": "True if nothing was removed."},
+        "dirs": {
+          "type": "array",
+          "description": "In the order of the command line.",
+          "items": {
+            "type": "object",
+            "description": "One cache.",
+            "required": ["path", "bytes_before", "bytes_removed", "files_before", "files_removed", "skipped", "kept"],
+            "properties": {
+              "path": {"type": "string", "description": "Where it is."},
+              "bytes_before": {"type": "integer", "description": "How much space it took up.", "minimum": 0},
+              "bytes_removed": {"type": "integer", "description": "How much of that was removed.", "minimum": 0},
+              "files_before": {"type": "integer", "description": "How many files it had.", "minimum": 0},
+              "files_removed": {"type": "integer", "description": "How many of them were removed.", "minimum": 0},
+              "skipped": {
+                "type": "integer",
+                "description": "Checkouts, secrets, devices and other file systems in it.",
+                "minimum": 0
+              },
+              "kept": {
+                "type": "integer",
+                "description": "Files that should have gone but were in use or could not be removed.",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "setting": {
+      "type": "object",
+      "description": "A setting. Null stands for no limit, or for not set.",
+      "required": ["value", "source"],
+      "properties": {
+        "value": {"type": ["string", "number", "array", "null"]},
+        "source": {"enum": ["default", "user", "repo", "flag"]}
+      }
+    },
+    "config": {
+      "type": "object",
+      "description": "runslot config",
+      "required": [
+        "schema_version",
+        "kind",
+        "ok",
+        "user_file",
+        "repo_file",
+        "settings",
+        "env",
+        "pools",
+        "gc_dirs",
+        "gc_guard_slots"
+      ],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "config"},
+        "ok": {"const": true},
+        "user_file": {"type": ["string", "null"], "description": "The configuration of the user."},
+        "repo_file": {"type": ["string", "null"], "description": "The .runslot.toml of the repository."},
+        "settings": {
+          "type": "object",
+          "description": "Every setting and who set it. Times are in seconds.",
+          "required": [
+            "slots",
+            "wait",
+            "timeout",
+            "kill_after",
+            "min_free_mem",
+            "max_load",
+            "state_dir",
+            "sim_max",
+            "sim_device",
+            "gc_max_gb",
+            "gc_max_age_days"
+          ],
+          "properties": {
+            "slots": {"$ref": "#/$defs/setting"},
+            "wait": {"$ref": "#/$defs/setting"},
+            "timeout": {"$ref": "#/$defs/setting"},
+            "kill_after": {"$ref": "#/$defs/setting"},
+            "min_free_mem": {"$ref": "#/$defs/setting"},
+            "max_load": {"$ref": "#/$defs/setting"},
+            "state_dir": {"$ref": "#/$defs/setting"},
+            "sim_max": {"$ref": "#/$defs/setting"},
+            "sim_device": {"$ref": "#/$defs/setting"},
+            "gc_max_gb": {"$ref": "#/$defs/setting"},
+            "gc_max_age_days": {"$ref": "#/$defs/setting"}
+          }
+        },
+        "env": {
+          "type": "array",
+          "description": "Variables that commands get, without their values.",
+          "items": {"type": "string"}
+        },
+        "pools": {"type": "object", "description": "The number of seats by name."},
+        "gc_dirs": {"type": "array", "description": "Caches to clean.", "items": {"type": "string"}},
+        "gc_guard_slots": {
+          "type": ["array", "null"],
+          "description": "Slots that must be free for gc. Null stands for all.",
+          "items": {"type": "string"}
+        }
+      }
+    },
+    "busy": {
+      "type": "object",
+      "description": "Exit code 75: something was in the way for too long, and nothing was done",
+      "required": ["schema_version", "kind", "ok", "reason", "message", "slot", "leases"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "busy"},
+        "ok": {"const": false},
+        "reason": {"enum": ["slot", "cleanup", "memory", "load", "pool", "simulators", "other"]},
+        "message": {"type": "string", "description": "What it was, for people."},
+        "slot": {
+          "description": "The slot, if that is the reason.",
+          "oneOf": [{"type": "null"}, {"$ref": "#/$defs/slot"}]
+        },
+        "leases": {
+          "type": "array",
+          "description": "The leases, if the reason is pool or simulators.",
+          "items": {"$ref": "#/$defs/lease"}
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "description": "Exit codes 1, 2 and 3 of runslot itself",
+      "required": ["schema_version", "kind", "ok", "error", "message"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "kind": {"const": "error"},
+        "ok": {"const": false},
+        "error": {"enum": ["usage", "refused", "not_found", "unsupported", "failed"]},
+        "message": {"type": "string", "description": "What went wrong, for people."}
+      }
+    }
+  }
+}
