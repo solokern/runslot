@@ -166,7 +166,8 @@ impl Simulators {
         if !chosen.booted
             && let Err(e) = simctl(&["boot", &chosen.udid])
         {
-            self.pool.release(&lease.id)?;
+            // The lease may be gone already. Why there is no simulator matters more than that.
+            let _ = self.pool.release(&lease.id);
             return Err(e);
         }
         Ok(Ok(lease))

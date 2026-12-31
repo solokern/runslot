@@ -101,6 +101,12 @@ fn a_repository_cannot_go_below_the_floor() {
         "[gc]\nmax_age_days = 0",
         "[gc]\nguard_slots = []",
         "[hooks]\nbefore = 'evil'",
+        "[env]",
+        "[pools]",
+        "[sim]",
+        "[gc]",
+        "gc = {}",
+        "[gc]\ndirs = []",
     ] {
         let mut config = Config::defaults().unwrap();
         let failure = apply(&mut config, text, Source::Repo).unwrap_err();
@@ -135,6 +141,19 @@ fn bad_values_name_the_file() {
             failure.message
         );
     }
+}
+
+#[test]
+fn a_broken_file_is_not_quoted() {
+    let text = "wait = 5\n[env]\nTOKEN = \"hidden";
+    let failure = parse(text, Path::new("x.toml")).unwrap_err();
+    assert!(
+        failure.message.starts_with("x.toml: line 3: ")
+            && !failure.message.contains(['\n'])
+            && !failure.message.contains("hidden"),
+        "{}",
+        failure.message
+    );
 }
 
 #[test]

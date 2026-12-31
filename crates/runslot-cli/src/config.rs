@@ -162,7 +162,7 @@ impl Config {
         let folder = |path: PathBuf, key| home_path(path).ok_or_else(|| wrong(key)("a full path"));
         let state_dir = layer.state_dir.map(|p| folder(p, "state_dir"));
         self.state_dir.set(state_dir.transpose()?, user);
-        self.env = layer.env;
+        self.env = layer.env.unwrap_or_default();
         if self
             .env
             .keys()
@@ -170,18 +170,19 @@ impl Config {
         {
             return Err(wrong("env")("names without `=`"));
         }
-        self.pools = layer.pools;
-        self.sim_max.set(layer.sim.max.map(Some), user);
-        self.sim_device.set(layer.sim.device.map(Some), user);
-        let dirs = layer.gc.dirs.into_iter().map(|p| folder(p, "gc.dirs"));
+        self.pools = layer.pools.unwrap_or_default();
+        let (sim, gc) = (layer.sim.unwrap_or_default(), layer.gc.unwrap_or_default());
+        self.sim_max.set(sim.max.map(Some), user);
+        self.sim_device.set(sim.device.map(Some), user);
+        let dirs = gc.dirs.into_iter().map(|p| folder(p, "gc.dirs"));
         self.gc_dirs = dirs.collect::<Result<_>>()?;
-        let max_gb = layer.gc.max_gb.map(values::to_amount).transpose();
+        let max_gb = gc.max_gb.map(values::to_amount).transpose();
         let max_gb = max_gb.map_err(wrong("gc.max_gb"))?;
         self.gc_max_gb.set(max_gb.map(Some), user);
-        let max_age = layer.gc.max_age_days.map(values::to_days).transpose();
+        let max_age = gc.max_age_days.map(values::to_days).transpose();
         let max_age = max_age.map_err(wrong("gc.max_age_days"))?;
         self.gc_max_age_days.set(max_age.map(Some), user);
-        self.gc_guard_slots = layer.gc.guard_slots;
+        self.gc_guard_slots = gc.guard_slots;
         Ok(())
     }
 
@@ -290,15 +291,16 @@ fn is_lower_limit<T: PartialOrd>(new: Option<T>, old: Option<T>) -> bool {
 }
 
 /// The security floor: what a repository may never decide, whatever else changes here. Folders that
-/// are cleaned or trusted, variables of commands, and who gets how much of something shared.
+/// are cleaned or trusted, variables of commands, and who gets how much of something shared. An
+/// empty table is refused as well: there is no reason to have one.
 fn check_floor(layer: &Layer, path: &Path) -> Result<()> {
     let off_limits = [
         ("state_dir", layer.state_dir.is_some()),
         ("kill_after", layer.kill_after.is_some()),
-        ("[env]", !layer.env.is_empty()),
-        ("[pools]", !layer.pools.is_empty()),
-        ("[sim]", layer.sim.is_set()),
-        ("[gc]", layer.gc.is_set()),
+        ("[env]", layer.env.is_some()),
+        ("[pools]", layer.pools.is_some()),
+        ("[sim]", layer.sim.is_some()),
+        ("[gc]", layer.gc.is_some()),
     ];
     let Some((key, _)) = off_limits.into_iter().find(|(_, is_set)| *is_set) else {
         return Ok(());

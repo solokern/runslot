@@ -148,6 +148,27 @@ esac
     }
 
     #[test]
+    fn why_it_did_not_boot_is_never_lost() {
+        let home = Home::new();
+        // While it boots, somebody empties the state folder.
+        let state = home.state_dir();
+        let lose = format!(
+            "boot) rm -f '{}/@simulators.pool'; exit 7 ;;",
+            state.display()
+        );
+        let script = XCRUN.replace("    boot)", &format!("    {lose}\n    never)"));
+        let mut command = home.fake_xcrun(&script);
+        let ran = Ran::new(command.args(["sim", "lease", "--json"]).output().unwrap());
+        let json = ran.json();
+        assert_eq!((ran.code, &json["error"]), (1, &json!("failed")));
+        let message = json["message"].as_str().unwrap();
+        assert!(
+            message.contains("simctl boot AAA: exit code 7"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn the_real_one_is_never_called() {
         let home = Home::new();
         assert_eq!(sim(&home, &["status"]).code, 0);

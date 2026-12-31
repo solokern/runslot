@@ -90,7 +90,7 @@ pub(crate) fn pruned(leases: &[Lease], shut_down: &[(&str, &str)], dry_run: bool
         let _ = writeln!(text, "{removed} {}", lease_line(lease));
     }
     for (udid, name) in shut_down {
-        let _ = writeln!(text, "{stopped} {udid} ({})", plain(name));
+        let _ = writeln!(text, "{}", plain(&format!("{stopped} {udid} ({name})")));
     }
     if text.is_empty() {
         text.push_str("nothing to prune\n");
@@ -105,8 +105,9 @@ pub(crate) fn simulators(max: u32, booted: &[runslot_core::BootedSimulator]) -> 
         let simulator = &one.simulator;
         let lease = one.lease.as_ref();
         let lease = lease.map_or("no lease".to_owned(), lease_line);
-        let (name, udid, runtime) = (plain(&simulator.name), &simulator.udid, &simulator.runtime);
-        let _ = writeln!(text, "{udid}  {name}, {runtime}: {lease}");
+        let (name, udid, runtime) = (&simulator.name, &simulator.udid, &simulator.runtime);
+        let line = plain(&format!("{udid}  {name}, {runtime}: {lease}"));
+        let _ = writeln!(text, "{line}");
     }
     text
 }
@@ -143,13 +144,13 @@ pub(crate) fn config(config: &Config) -> String {
     }
     for (key, setting) in json::settings(config) {
         let value = setting.get("value").filter(|value| !value.is_null());
-        let value = value.map_or("not set".to_owned(), ToString::to_string);
+        let value = value.map_or("not set".to_owned(), json::compact);
         let source = setting.get("source").and_then(|source| source.as_str());
         let _ = writeln!(text, "{key} = {value} ({})", source.unwrap_or_default());
     }
     let names: Vec<_> = config.env.keys().map(String::as_str).collect();
     // The values may be secret.
-    let _ = writeln!(text, "env = [{}]", names.join(", "));
+    let _ = writeln!(text, "env = [{}]", plain(&names.join(", ")));
     for (pool, seats) in &config.pools {
         let _ = writeln!(text, "pool {pool} = {seats}");
     }

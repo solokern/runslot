@@ -6,12 +6,13 @@
 #![forbid(unsafe_code)]
 
 use crate::{
-    Attempt, Error, Holder, Name, Obstacle, Process, SlotState, SlotStatus, StateDir,
+    Attempt, Error, Holder, Name, Obstacle, Process, Result, SlotState, SlotStatus, StateDir,
     clock::{Deadline, now_ms},
+    guard,
     lock::{self, Locked, Mode},
     slot::{read, slots, write},
 };
-use std::time::Duration;
+use std::{fs::File, time::Duration};
 
 const CLEANUP: &str = "cleanup.lock";
 
@@ -21,15 +22,38 @@ pub(crate) fn wait_for_end(
     deadline: Deadline,
     on_wait: &mut dyn FnMut(&Obstacle),
 ) -> Attempt<Locked> {
-    let context = || Error::io("wait for the cleanup");
-    let file = state.open_lock(CLEANUP)?;
-    let file = match lock::try_lock(file, Mode::Shared).map_err(context())? {
-        Ok(file) => return Ok(Ok(file)),
-        Err(file) => file,
-    };
-    on_wait(&Obstacle::Cleanup(read(&file).map(Box::new)));
-    let file = lock::lock(file, Mode::Shared, deadline).map_err(context())?;
+    let mut on_busy = |file: &File| on_wait(&Obstacle::Cleanup(read(file).map(Box::new)));
+    let file = lock_file(state, Mode::Shared, deadline, &mut on_busy)?;
     Ok(file.ok_or(Obstacle::Cleanup(None)))
+}
+
+/// Locks the file that is in the state folder now. `None` stands for a timeout.
+fn lock_file(
+    state: &StateDir,
+    mode: Mode,
+    deadline: Deadline,
+    on_busy: &mut dyn FnMut(&File),
+) -> Result<Option<Locked>> {
+    let path = state.path().join(CLEANUP);
+    let context = || Error::io(format!("lock {}", path.display()));
+    loop {
+        let file = state.open_lock(CLEANUP)?;
+        let file = match lock::try_lock(file, mode).map_err(context())? {
+            Ok(file) => file,
+            Err(file) => {
+                on_busy(&file);
+                match lock::lock(file, mode, deadline).map_err(context())? {
+                    Some(file) => file,
+                    None => return Ok(None),
+                }
+            }
+        };
+        // Somebody may have emptied the state folder while this was waiting. Then others lock a new
+        // file, and this one keeps nobody away.
+        if guard::leads_to(&path, &file).map_err(context())? {
+            return Ok(Some(file));
+        }
+    }
 }
 
 /// Keeps slots from being taken while files are being removed.
@@ -47,15 +71,14 @@ impl Cleanup {
     ///
     /// If the state folder cannot be used.
     pub fn start(state: &StateDir, guards: Option<&[Name]>) -> Attempt<Self> {
-        let context = Error::io("lock the cleanup");
         let is_guard = |name: &Name| guards.is_none_or(|g| g.contains(name));
         let in_use = |slot: &SlotStatus| slot.state != SlotState::Free && is_guard(&slot.name);
-        let file = state.open_lock(CLEANUP)?;
-        let locked = lock::lock(file, Mode::Exclusive, Deadline::after(Duration::ZERO));
+        let at_once = Deadline::after(Duration::ZERO);
+        let locked = lock_file(state, Mode::Exclusive, at_once, &mut |_| {});
         // Even with the lock, a slot can be in use: by a program that locks the file on its own, or
         // by a command that lost its runslot.
         let slot = slots(state)?.into_iter().find(in_use);
-        let Some(file) = locked.map_err(context)? else {
+        let Some(file) = locked? else {
             let holder = state.open_existing(CLEANUP)?.and_then(|file| read(&file));
             return Ok(Err(match slot {
                 Some(slot) => Obstacle::Slot(Box::new(slot)),
@@ -104,7 +127,10 @@ mod tests {
         }
     }
 
-    fn try_take(state: &StateDir, request: &SlotRequest) -> Result<HeldSlots, Obstacle> {
+    fn try_take(
+        state: &StateDir,
+        request: &SlotRequest,
+    ) -> std::result::Result<HeldSlots, Obstacle> {
         let deadline = Deadline::after(Duration::from_millis(50));
         take_slots(state, request, deadline, &mut |_| {}).unwrap()
     }
@@ -131,6 +157,32 @@ mod tests {
         assert!(try_take(&state, &request(&[])).is_ok());
         drop(cleanup);
         assert!(try_take(&state, &request(&["build"])).is_ok());
+    }
+
+    #[test]
+    fn a_lock_on_a_file_that_is_gone_is_worth_nothing() {
+        let scratch = Scratch::new();
+        let state = StateDir::open(&scratch.path().join("state")).unwrap();
+        let path = state.path().join(CLEANUP);
+        let first = Cleanup::start(&state, None).unwrap().unwrap();
+        let (is_waiting, waiting) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn({
+            let state = state.clone();
+            move || {
+                let deadline = Deadline::after(Duration::from_secs(20));
+                let mut on_wait = |_: &Obstacle| is_waiting.send(()).unwrap();
+                wait_for_end(&state, deadline, &mut on_wait)
+            }
+        });
+        waiting.recv().unwrap();
+        // The waiter has the old file open, and will get the lock on that one.
+        std::fs::remove_file(&path).unwrap();
+        drop(first);
+        let build = waiter.join().unwrap().unwrap().unwrap();
+        assert!(guard::leads_to(&path, &build).unwrap());
+        assert!(Cleanup::start(&state, None).unwrap().is_err());
+        drop(build);
+        assert!(Cleanup::start(&state, None).unwrap().is_ok());
     }
 
     #[test]

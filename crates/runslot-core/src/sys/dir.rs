@@ -56,6 +56,10 @@ pub(crate) struct Entry {
 impl Dir {
     /// Opens a folder by an absolute path. Fails if any part of the path is a link.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        // It would be looked for in the root folder.
+        if !path.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let mut dir = Self(open_at(libc::AT_FDCWD, c"/", FOLDER | PASS)?);
         for part in path.components() {
             match part {
@@ -255,6 +259,10 @@ mod tests {
         assert!(Dir::open(&root.join("link")).is_err());
         assert!(Dir::open(&root.join("link/inner")).is_err());
         assert!(Dir::open(&root.join("real/../real")).is_err());
+        for relative in ["", ".", "tmp", "usr/bin"] {
+            let error = Dir::open(Path::new(relative)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{relative:?}");
+        }
         let dir = Dir::open(root).unwrap();
         assert!(dir.open_child("link".as_ref()).is_err());
         assert!(dir.open_child("real".as_ref()).is_ok());

@@ -22,7 +22,9 @@ pub(crate) fn sim(sim: Sim, common: &Common) -> Result<ExitCode> {
     use crate::{
         commands::{busy, on_wait, request, show, tell_owner},
         config::Config,
-        json, text,
+        json,
+        output::plain,
+        text,
     };
     use runslot_core::{Deadline, Health, Simulators, StateDir};
 
@@ -51,7 +53,8 @@ pub(crate) fn sim(sim: Sim, common: &Common) -> Result<ExitCode> {
                 Ok(lease) => {
                     tell_owner(&lease, &terms);
                     let udid = lease.simulator.as_ref().map_or("", |s| s.udid.as_str());
-                    show(common, &json::lease(&lease), || format!("{udid}\n"))
+                    let json = json::lease(&lease);
+                    show(common, &json, || format!("{}\n", plain(udid)))
                 }
                 Err(obstacle) => busy(&obstacle, common),
             }
@@ -60,7 +63,7 @@ pub(crate) fn sim(sim: Sim, common: &Common) -> Result<ExitCode> {
             let (lease, was_shut_down) = simulators.release(&id, keep_booted)?;
             let how = if was_shut_down { " and shut down" } else { "" };
             let json = json::released(&lease, was_shut_down);
-            show(common, &json, || format!("released{how} {id}\n"))
+            show(common, &json, || format!("released{how} {}\n", plain(&id)))
         }
         Sim::Prune { all, dry_run } => {
             let pruned = simulators.prune(all, dry_run)?;

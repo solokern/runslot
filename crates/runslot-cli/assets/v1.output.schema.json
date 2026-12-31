@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/solokern/runslot/main/schemas/v1.output.schema.json",
   "title": "runslot output, version 1",
-  "description": "One line of JSON per command. New properties may be added, so ignore those you do not know.",
+  "description": "One line of JSON per command. New properties may be added, so ignore those you do not know. In every string, control characters, marks for the direction of text and invisible characters are replaced by `?`.",
   "oneOf": [
     {"$ref": "#/$defs/status"},
     {"$ref": "#/$defs/run"},

@@ -8,7 +8,7 @@ use std::{
     fs::{self, DirBuilder, File, OpenOptions, Permissions},
     io::{self, Read},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf, absolute},
+    path::{Component, Path, PathBuf, absolute},
 };
 
 const FOLDER_MODE: u32 = 0o700;
@@ -61,7 +61,8 @@ impl StateDir {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] if the path is a link, a place for secrets, or belongs to somebody else.
+    /// [`Error::Refused`] if the path is a link, a place for secrets, has `..` in it, or belongs to
+    /// somebody else.
     /// Also if others can enter a folder that is not the default one: it may be shared on purpose.
     pub fn open(path: &Path) -> Result<Self> {
         let path = usable(path)?;
@@ -207,13 +208,21 @@ impl Read for Reading<'_> {
     }
 }
 
-/// The absolute path, unless it is a place for secrets.
-fn usable(path: &Path) -> Result<PathBuf> {
+/// The absolute path, unless it is a place for secrets. Creates nothing.
+pub(crate) fn usable(path: &Path) -> Result<PathBuf> {
     let shown = path.display();
+    // `missing/../x` leads nowhere until somebody creates `missing`, so no check could tell where.
+    if path.components().any(|part| part == Component::ParentDir) {
+        return Err(Error::refused(format!("{shown} has `..` in it")));
+    }
     let path = absolute(path).map_err(Error::io(format!("find {shown}")))?;
-    // A folder above it may be a link. Find out where that leads before anything is created.
-    let existing = path.ancestors().find_map(|p| fs::canonicalize(p).ok());
-    if guard::is_secret_path(&path) || existing.is_some_and(|p| guard::is_secret_path(&p)) {
+    // A folder above it may be a link. Find out where that leads before anything is created, and
+    // look at all of it: `gcloud` is only a place for secrets if it ends up in `.config`.
+    let real = path.ancestors().find_map(|above| {
+        let missing = path.strip_prefix(above).ok()?;
+        Some(fs::canonicalize(above).ok()?.join(missing))
+    });
+    if guard::is_secret_path(&path) || real.is_some_and(|p| guard::is_secret_path(&p)) {
         return Err(Error::refused(format!("{shown} is a place for secrets")));
     }
     Ok(path)
@@ -295,15 +304,43 @@ mod tests {
         fs::write(path("file"), "").unwrap();
         fs::create_dir_all(path("home/.ssh")).unwrap();
         symlink("home/.ssh", path("harmless")).unwrap();
-        for name in ["link", "file", "home/.ssh/state", "harmless/state"] {
+        for name in [
+            "link",
+            "file",
+            "home/.ssh/state",
+            "harmless/state",
+            "missing/../state",
+        ] {
             assert!(is_refused(&StateDir::open(&path(name))), "{name}");
             assert!(is_refused(&StateDir::find(&path(name))), "{name}");
         }
         assert!(!path("home/.ssh/state").exists());
+        assert!(!path("missing").exists());
         // Nobody but root can own the root folder.
         if sys::user_id() != 0 {
             assert!(is_refused(&StateDir::find(Path::new("/"))));
         }
+    }
+
+    /// Neither half of such a pair gives the place away, and one of them does not exist yet.
+    #[test]
+    fn a_place_for_secrets_is_not_created() {
+        let scratch = Scratch::new();
+        let path = |name: &str| scratch.path().join(name);
+        fs::create_dir_all(path(".config")).unwrap();
+        symlink(".config", path("link")).unwrap();
+        for name in [
+            ".config/gcloud",
+            ".config/gcloud/state",
+            ".config/missing/../gcloud/state",
+            "link/gcloud",
+            "link/gcloud/state",
+        ] {
+            assert!(is_refused(&StateDir::open(&path(name))), "{name}");
+            assert!(is_refused(&StateDir::find(&path(name))), "{name}");
+            assert_eq!(fs::read_dir(path(".config")).unwrap().count(), 0, "{name}");
+        }
+        assert!(StateDir::open(&path("link/runslot")).is_ok());
     }
 
     #[test]

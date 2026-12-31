@@ -235,7 +235,7 @@ The exit code of `runslot run` is that of the command. `runslot` adds a few of i
 
 ### JSON
 
-Every command takes `--json` and prints one line. For `runslot run`, stdout belongs to the command, so the report is the last line of stderr. Formatted and shortened:
+Every command takes `--json` and prints one line. For `runslot run`, stdout belongs to the command, so the report is the last line of stderr. Characters that a terminal would act on or not show are replaced by `?` in every string. Formatted and shortened:
 
 ```json
 {

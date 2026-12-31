@@ -5,10 +5,11 @@
 use crate::{
     Attempt, Cleanup, Error, Name, Result, StateDir,
     protect::CacheDir,
+    state::usable,
     tree::{Tree, Unit},
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -52,27 +53,37 @@ pub struct CleanedDir {
 
 /// Removes what is too old, and then what was not used for the longest time until the rest fits.
 ///
-/// Does not wait: a slot in use is an [`Obstacle`](crate::Obstacle). A dry run needs no slot, as it changes nothing.
+/// `state` is the path of the [`StateDir`]. Does not wait: a slot in use is an
+/// [`Obstacle`](crate::Obstacle). A dry run needs no slot and no state, as it changes nothing.
 ///
 /// # Errors
 ///
-/// [`Error::Refused`] if one of the folders is not a cache. Then none of them is touched.
-pub fn clean(state: &StateDir, spec: &GcSpec) -> Attempt<Vec<CleanedDir>> {
-    let open = |path: &PathBuf| CacheDir::open(path, state);
-    let caches = spec.dirs.iter().map(open).collect::<Result<Vec<_>>>()?;
-    check_overlap(&caches)?;
-    let _cleanup = if spec.dry_run {
+/// [`Error::Refused`] if one of the folders is not a cache. Then none of them is touched. Also if
+/// the state folder is not usable, as for [`StateDir::open`].
+pub fn clean(state: &Path, spec: &GcSpec) -> Attempt<Vec<CleanedDir>> {
+    let state = usable(state)?;
+    let locks = if spec.dry_run {
+        // Not even an empty folder is left behind.
+        StateDir::find(&state)?;
         None
     } else {
-        match Cleanup::start(state, spec.guards.as_deref())? {
+        Some(StateDir::open(&state)?)
+    };
+    let open = |path: &PathBuf| CacheDir::open(path, &state);
+    let caches = spec.dirs.iter().map(open).collect::<Result<Vec<_>>>()?;
+    check_overlap(&caches)?;
+    let _cleanup = match &locks {
+        None => None,
+        Some(locks) => match Cleanup::start(locks, spec.guards.as_deref())? {
             Ok(cleanup) => Some(cleanup),
             Err(obstacle) => return Ok(Err(obstacle)),
-        }
+        },
     };
     let mut trees = Vec::new();
     for cache in caches {
         let shown = cache.path.display().to_string();
-        let tree = Tree::scan(cache.dir, spec.whole_entries);
+        let name = cache.path.file_name().unwrap_or_default();
+        let tree = Tree::scan(cache.dir, name, spec.whole_entries);
         trees.push((
             cache.path,
             tree.map_err(Error::io(format!("list {shown}")))?,
@@ -92,7 +103,7 @@ fn now() -> i64 {
 fn check_overlap(caches: &[CacheDir]) -> Result<()> {
     for (i, one) in caches.iter().enumerate() {
         let mut others = caches.iter().enumerate().filter(|(j, _)| *j != i);
-        if let Some((_, other)) = others.find(|(_, other)| other.path.starts_with(&one.path)) {
+        if let Some((_, other)) = others.find(|(_, other)| one.contains(other)) {
             return Err(Error::refused(format!(
                 "{} is in {}. Name only one of them",
                 other.path.display(),
@@ -204,7 +215,12 @@ mod tests {
         }
 
         fn clean(&self, spec: &GcSpec) -> CleanedDir {
-            clean(&self.state, spec).unwrap().unwrap().remove(0)
+            clean(self.state.path(), spec).unwrap().unwrap().remove(0)
+        }
+
+        fn scan(&self, whole_entries: bool) -> Tree {
+            let root = Dir::open(&self.root()).unwrap();
+            Tree::scan(root, "cache".as_ref(), whole_entries).unwrap()
         }
 
         fn names(&self) -> Vec<String> {
@@ -277,12 +293,15 @@ mod tests {
         let mut spec = cache.spec();
         spec.dirs.push(other.clone());
         spec.max_bytes = Some(70 * KB as u64);
-        let done = clean(&cache.state, &spec).unwrap().unwrap();
+        let done = clean(cache.state.path(), &spec).unwrap().unwrap();
         assert_eq!((done[0].files_removed, done[1].files_removed), (1, 1));
         assert_eq!(cache.names(), ["b"]);
         assert!(!other.join("c").exists() && other.exists());
         spec.dirs = vec![cache.root(), cache.scratch.path().join("cache/")];
-        assert!(matches!(clean(&cache.state, &spec), Err(Error::Refused(_))));
+        assert!(matches!(
+            clean(cache.state.path(), &spec),
+            Err(Error::Refused(_))
+        ));
     }
 
     #[test]
@@ -313,7 +332,7 @@ mod tests {
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("x"), "precious").unwrap();
         cache.file("inner/x", 9);
-        let tree = Tree::scan(Dir::open(&cache.root()).unwrap(), false).unwrap();
+        let tree = cache.scan(false);
         // Between the listing and the removal, somebody puts a link in the way.
         fs::rename(cache.root().join("inner"), cache.root().join("moved")).unwrap();
         symlink(&outside, cache.root().join("inner")).unwrap();
@@ -327,7 +346,7 @@ mod tests {
         let cache = Cache::new();
         let used = cache.file("used", 9);
         let replaced = cache.file("replaced", 9);
-        let tree = Tree::scan(Dir::open(&cache.root()).unwrap(), false).unwrap();
+        let tree = cache.scan(false);
         age(&used, 0);
         let new = cache.file("new", 9);
         fs::rename(new, &replaced).unwrap();
@@ -360,6 +379,71 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_judged_together_with_its_folder() {
+        let cache = Cache::new();
+        let secrets = [
+            "a/gh/hosts.yml",
+            "b/.config/gcloud/cred.db",
+            "c/GH/Hosts.yml",
+        ];
+        for name in secrets
+            .iter()
+            .chain(&["a/gh/x", "b/.config/x", "c/hosts.yml"])
+        {
+            cache.file(name, 99);
+        }
+        let mut spec = cache.spec();
+        spec.max_bytes = Some(0);
+        for (whole_entries, removed) in [(true, 0), (false, 3)] {
+            spec.whole_entries = whole_entries;
+            let done = cache.clean(&spec);
+            assert_eq!((done.skipped, done.files_removed), (3, removed));
+        }
+        assert!(secrets.iter().all(|name| cache.root().join(name).exists()));
+        // The name of the cache itself counts, too.
+        for (folder, name) in [("gh", "hosts.yml"), (".config", "gcloud/cred.db")] {
+            let root = cache.scratch.path().join("tools").join(folder);
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::write(root.join(name), "secret").unwrap();
+            spec.dirs = vec![root.clone()];
+            for whole_entries in [true, false] {
+                spec.whole_entries = whole_entries;
+                assert_eq!(cache.clean(&spec).skipped, 1, "{folder}");
+            }
+            assert!(root.join(name).exists());
+        }
+    }
+
+    #[test]
+    fn a_secret_that_comes_after_the_scan_stays() {
+        let cache = Cache::new();
+        cache.file("entry/gh/x", 9);
+        let tree = cache.scan(true);
+        let late = cache.file("entry/gh/hosts.yml", 9);
+        assert!(tree.remove(&tree.units[0]).is_err());
+        assert!(late.exists());
+    }
+
+    #[test]
+    fn one_folder_with_two_names_is_counted_once() {
+        let cache = Cache::new();
+        cache.file("inner/a", 9);
+        let mut spec = cache.spec();
+        let other = cache.scratch.path().join("CACHE");
+        // Only where capital letters make no difference, as on most Macs.
+        if other.exists() {
+            for name in [other.clone(), other.join("inner"), other.join("INNER")] {
+                spec.dirs = vec![cache.root(), name];
+                let result = clean(cache.state.path(), &spec);
+                assert!(matches!(result, Err(Error::Refused(_))), "{result:?}");
+            }
+        }
+        spec.dirs = vec![cache.root().join("inner"), cache.root()];
+        let result = clean(cache.state.path(), &spec);
+        assert!(matches!(result, Err(Error::Refused(_))), "{result:?}");
+    }
+
+    #[test]
     fn whole_entries_stay_or_go_together() {
         let cache = Cache::new();
         cache.file("a/1", 9);
@@ -385,7 +469,10 @@ mod tests {
         let mut spec = cache.spec();
         spec.max_bytes = Some(0);
         spec.dirs.push("/".into());
-        assert!(matches!(clean(&cache.state, &spec), Err(Error::Refused(_))));
+        assert!(matches!(
+            clean(cache.state.path(), &spec),
+            Err(Error::Refused(_))
+        ));
         assert_eq!(cache.names(), ["a"]);
     }
 }

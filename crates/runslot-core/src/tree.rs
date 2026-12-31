@@ -51,8 +51,9 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
-    /// Lists a cache. With `whole_entries`, everything right below its root is one unit.
-    pub(crate) fn scan(root: Dir, whole_entries: bool) -> io::Result<Self> {
+    /// Lists the cache of this name. With `whole_entries`, everything right below its root is one
+    /// unit.
+    pub(crate) fn scan(root: Dir, name: &OsStr, whole_entries: bool) -> io::Result<Self> {
         let device = root.look()?.id.0;
         let handle = root.open_child(OsStr::new("."))?;
         let mut tree = Self {
@@ -66,15 +67,21 @@ impl Tree {
             device,
         };
         if whole_entries {
-            tree.scan_entries(&handle)?;
+            tree.scan_entries(&handle, name)?;
         } else {
-            tree.scan_files(&handle, 0, 0)?;
+            tree.scan_files(&handle, name, 0, 0)?;
         }
         Ok(tree)
     }
 
-    fn scan_files(&mut self, dir: &Dir, folder: usize, depth: usize) -> io::Result<()> {
-        for (name, entry) in self.list(dir)? {
+    fn scan_files(
+        &mut self,
+        dir: &Dir,
+        dir_name: &OsStr,
+        folder: usize,
+        depth: usize,
+    ) -> io::Result<()> {
+        for (name, entry) in self.list(dir, dir_name)? {
             if entry.kind != Kind::Folder {
                 self.units.push(Unit {
                     folder,
@@ -91,15 +98,15 @@ impl Tree {
             };
             self.folders.push(Folder {
                 parent: Some(folder),
-                name,
+                name: name.clone(),
             });
-            self.scan_files(&child, self.folders.len() - 1, depth + 1)?;
+            self.scan_files(&child, &name, self.folders.len() - 1, depth + 1)?;
         }
         Ok(())
     }
 
-    fn scan_entries(&mut self, dir: &Dir) -> io::Result<()> {
-        for (name, entry) in self.list(dir)? {
+    fn scan_entries(&mut self, dir: &Dir, dir_name: &OsStr) -> io::Result<()> {
+        for (name, entry) in self.list(dir, dir_name)? {
             let mut unit = Unit {
                 folder: 0,
                 name,
@@ -114,7 +121,8 @@ impl Tree {
                 };
                 unit.files = 0;
                 let skipped = self.skipped;
-                self.add_up(&child, &mut unit, 1)?;
+                let name = unit.name.clone();
+                self.add_up(&child, &name, &mut unit, 1)?;
                 // Something in it has to stay, and so the whole entry does.
                 if self.skipped > skipped {
                     continue;
@@ -125,21 +133,27 @@ impl Tree {
         Ok(())
     }
 
-    fn add_up(&mut self, dir: &Dir, unit: &mut Unit, depth: usize) -> io::Result<()> {
-        for (name, entry) in self.list(dir)? {
+    fn add_up(
+        &mut self,
+        dir: &Dir,
+        dir_name: &OsStr,
+        unit: &mut Unit,
+        depth: usize,
+    ) -> io::Result<()> {
+        for (name, entry) in self.list(dir, dir_name)? {
             unit.bytes += entry.bytes;
             unit.last_used = unit.last_used.max(entry.last_used);
             if entry.kind != Kind::Folder {
                 unit.files += 1;
             } else if let Some(child) = self.enter(dir, &name, depth)? {
-                self.add_up(&child, unit, depth + 1)?;
+                self.add_up(&child, &name, unit, depth + 1)?;
             }
         }
         Ok(())
     }
 
     /// The names in a folder that may be removed or looked into.
-    fn list(&mut self, dir: &Dir) -> io::Result<Vec<(OsString, Entry)>> {
+    fn list(&mut self, dir: &Dir, dir_name: &OsStr) -> io::Result<Vec<(OsString, Entry)>> {
         let mut entries = Vec::new();
         for name in dir.names()? {
             // Whatever goes away in the meantime needs no cleaning.
@@ -147,7 +161,7 @@ impl Tree {
                 continue;
             };
             let is_strange = entry.kind == Kind::Other || entry.id.0 != self.device;
-            if is_strange || guard::is_secret_path(Path::new(&name)) {
+            if is_strange || is_secret(dir_name, &name) {
                 self.skipped += 1;
             } else {
                 entries.push((name, entry));
@@ -194,11 +208,15 @@ impl Tree {
         if child.look()?.id.0 != self.device {
             return Err(io::ErrorKind::CrossesDevices.into());
         }
-        for name in child.names()? {
-            if child.look_at(&name)?.kind == Kind::Folder {
-                self.remove_folder(&child, &name)?;
+        for inner in child.names()? {
+            // Somebody may have put it there after the scan.
+            if is_secret(name, &inner) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if child.look_at(&inner)?.kind == Kind::Folder {
+                self.remove_folder(&child, &inner)?;
             } else {
-                child.remove_file(&name)?;
+                child.remove_file(&inner)?;
             }
         }
         dir.remove_folder(name)
@@ -245,6 +263,11 @@ impl Tree {
         let mut names = names.into_iter().rev();
         names.try_fold(root, |dir, name| dir.open_child(name))
     }
+}
+
+/// Some names only mean something together with the folder that they are in, such as `gh/hosts.yml`.
+fn is_secret(folder: &OsStr, name: &OsStr) -> bool {
+    guard::is_secret_path(&Path::new(folder).join(name))
 }
 
 /// Treats "not found" and "not a folder any more" as an answer.

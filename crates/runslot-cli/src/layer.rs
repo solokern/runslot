@@ -17,6 +17,7 @@ const REPO_FILE: &str = ".runslot.toml";
 const MAX_BYTES: u64 = 64 * 1024;
 
 /// One configuration file. A misspelled key is an error, not a silent default.
+/// A table that is there but empty is not the same as none.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Layer {
@@ -27,14 +28,10 @@ pub(crate) struct Layer {
     pub(crate) min_free_mem: Option<f64>,
     pub(crate) max_load: Option<f64>,
     pub(crate) state_dir: Option<PathBuf>,
-    #[serde(default)]
-    pub(crate) env: BTreeMap<String, String>,
-    #[serde(default)]
-    pub(crate) pools: BTreeMap<Name, u32>,
-    #[serde(default)]
-    pub(crate) sim: SimLayer,
-    #[serde(default)]
-    pub(crate) gc: GcLayer,
+    pub(crate) env: Option<BTreeMap<String, String>>,
+    pub(crate) pools: Option<BTreeMap<Name, u32>>,
+    pub(crate) sim: Option<SimLayer>,
+    pub(crate) gc: Option<GcLayer>,
 }
 
 /// `[sim]`
@@ -43,12 +40,6 @@ pub(crate) struct Layer {
 pub(crate) struct SimLayer {
     pub(crate) max: Option<u32>,
     pub(crate) device: Option<String>,
-}
-
-impl SimLayer {
-    pub(crate) const fn is_set(&self) -> bool {
-        self.max.is_some() || self.device.is_some()
-    }
 }
 
 /// `[gc]`
@@ -62,17 +53,14 @@ pub(crate) struct GcLayer {
     pub(crate) guard_slots: Option<Vec<Name>>,
 }
 
-impl GcLayer {
-    pub(crate) const fn is_set(&self) -> bool {
-        !self.dirs.is_empty()
-            || self.max_gb.is_some()
-            || self.max_age_days.is_some()
-            || self.guard_slots.is_some()
-    }
-}
-
 pub(crate) fn parse(text: &str, path: &Path) -> Result<Layer> {
-    toml::from_str(text).map_err(|e| Failure::refused(format!("{}: {e}", path.display())))
+    toml::from_str(text).map_err(|e| {
+        // The error itself has several lines and quotes the file, where a variable may be secret.
+        let before = e.span().and_then(|span| text.get(..span.start));
+        let line = before.map_or(1, |before| before.matches('\n').count() + 1);
+        let what = e.message().replace('\n', ", ");
+        Failure::refused(format!("{}: line {line}: {what}", path.display()))
+    })
 }
 
 /// `$XDG_CONFIG_HOME/runslot/config.toml` or `~/.config/runslot/config.toml`, on macOS as well.

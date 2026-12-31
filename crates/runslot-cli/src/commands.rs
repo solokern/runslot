@@ -6,7 +6,9 @@ use crate::{
     args::{self, Common, Terms},
     config::Config,
     exit::{BUSY, Failure, Result, TIMED_OUT},
-    json, output, text, values,
+    json,
+    output::{self, plain},
+    text, values,
 };
 use runslot_core::{
     Deadline, GcSpec, Health, LeaseRequest, Name, Obstacle, Pool, Process, SlotStatus, StateDir,
@@ -84,8 +86,8 @@ pub(crate) fn wait(wait: &args::Wait, common: &Common) -> Result<ExitCode> {
     }
     if !common.json {
         // Which one it was matters if there were several.
-        let text = text.map_or(wait.file.as_os_str(), |text| text).display();
-        output::print(&format!("{text}\n"));
+        let text = text.map_or(wait.file.as_os_str(), |text| text);
+        output::print(&format!("{}\n", plain(&text.display().to_string())));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -98,7 +100,7 @@ pub(crate) fn lease(lease: args::Lease, common: &Common) -> Result<ExitCode> {
         args::Lease::Release { id } => {
             let lease = Pool::of_lease(&state, &id)?.release(&id)?;
             let json = json::released(&lease, false);
-            Ok(show(common, &json, || format!("released {id}\n")))
+            Ok(show(common, &json, || format!("released {}\n", plain(&id))))
         }
         args::Lease::Status { pool } => {
             let pools = match pool {
@@ -136,7 +138,7 @@ fn acquire(
         Ok(lease) => {
             let json = json::lease(&lease);
             tell_owner(&lease, terms);
-            Ok(show(common, &json, || format!("{}\n", lease.id)))
+            Ok(show(common, &json, || format!("{}\n", plain(&lease.id))))
         }
         Err(obstacle) => Ok(busy(&obstacle, common)),
     }
@@ -197,7 +199,6 @@ pub(crate) fn gc(gc: args::Gc, common: &Common) -> Result<ExitCode> {
             "what may stay? Use --max-gb or --max-age-days, or set them in [gc]",
         ));
     }
-    let state = StateDir::open(&config.state_dir.value)?;
     let spec = GcSpec {
         dirs,
         max_bytes: max_gb.map(values::gb_to_bytes),
@@ -206,7 +207,7 @@ pub(crate) fn gc(gc: args::Gc, common: &Common) -> Result<ExitCode> {
         dry_run: gc.dry_run,
         guards: config.gc_guard_slots,
     };
-    match clean(&state, &spec)? {
+    match clean(&config.state_dir.value, &spec)? {
         Ok(done) => Ok(show(common, &json::cleaned(&done, spec.dry_run), || {
             text::cleaned(&done, spec.dry_run)
         })),

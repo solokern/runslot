@@ -165,6 +165,51 @@ fn limits_come_from_flags_or_from_the_user() {
 }
 
 #[test]
+fn a_dry_run_leaves_nothing_behind() {
+    let home = Home::new();
+    let old = cached(&home, "cache/old", 40);
+    let dir = home.0.join("cache");
+    let dry = gc(&home, &dir, &["--max-gb=0", "--dry-run"]);
+    assert_eq!((dry.code, removed(&dry.json())), (0, 1), "{}", dry.err);
+    assert!(old.exists() && !home.state_dir().exists());
+    // Even without a state folder, whatever would contain it is off limits.
+    let around = home.state_dir();
+    let around = around.parent().unwrap();
+    fs::create_dir_all(around).unwrap();
+    assert_eq!(gc(&home, around, &["--max-gb=0", "--dry-run"]).code, 3);
+    assert_eq!(fs::read_dir(around).unwrap().count(), 0);
+}
+
+#[test]
+fn a_link_does_not_say_where_it_leads() {
+    let home = Home::new();
+    fs::create_dir(home.0.join(".ssh")).unwrap();
+    symlink(home.0.join(".ssh"), home.0.join("cache")).unwrap();
+    let ran = gc(&home, &home.0.join("cache"), &["--max-gb=0"]);
+    assert_eq!(ran.code, 3);
+    assert!(ran.err.contains("symlinked path"), "{}", ran.err);
+    assert!(!format!("{}{}", ran.out, ran.err).contains(".ssh"));
+}
+
+#[test]
+fn secrets_with_an_ordinary_name_stay() {
+    let home = Home::new();
+    let dir = home.0.join("cache");
+    let secrets = ["gh/hosts.yml", ".config/gcloud/cred.db", "a/gh/hosts.yml"]
+        .map(|name| cached(&home, &format!("cache/{name}"), 400));
+    let ordinary = cached(&home, "cache/ansible/hosts.yml", 400);
+    let whole = gc(&home, &dir, &["--max-gb=0", "--whole-entries"]).json();
+    assert_eq!(whole["dirs"][0]["skipped"], 3, "{whole}");
+    assert!(secrets.iter().all(|f| f.exists()) && !ordinary.exists());
+    let files = gc(&home, &dir, &["--max-gb=0", "--max-age-days=1"]).json();
+    assert_eq!(
+        (removed(&files), &files["dirs"][0]["skipped"]),
+        (0, &json!(3))
+    );
+    assert!(secrets.iter().all(|f| f.exists()));
+}
+
+#[test]
 fn checkouts_and_secrets_in_a_cache_stay() {
     let home = Home::new();
     let dir = home.0.join("cache");

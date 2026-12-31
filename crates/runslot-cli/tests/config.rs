@@ -144,6 +144,51 @@ fn a_repository_that_goes_too_far_stops_everything() {
 }
 
 #[test]
+fn an_empty_table_of_a_repository_goes_too_far() {
+    let home = Home::new();
+    for table in ["env", "pools", "sim", "gc"] {
+        home.write("work/.runslot.toml", &format!("[{table}]\n"));
+        let ran = home.run(&["config", "--show"]);
+        assert_eq!((ran.code, &*ran.out), (3, ""), "{table}: {}", ran.err);
+        assert!(ran.err.contains(&format!("sets [{table}]")), "{}", ran.err);
+        // The user may have one.
+        home.write("work/.runslot.toml", "");
+        home.configure(&format!("[{table}]"));
+        assert_eq!(home.run(&["config", "--show"]).code, 0, "{table}");
+        home.configure("");
+    }
+}
+
+#[test]
+fn a_place_for_secrets_is_never_the_state_folder() {
+    let home = Home::new();
+    let config = home.0.join(".config");
+    symlink(&config, home.0.join("link")).unwrap();
+    for state in [
+        ".config/nonexistent/../gcloud/state",
+        ".config/gcloud/state",
+        "link/gcloud",
+        "elsewhere/../state",
+    ] {
+        let path = home.0.join(state);
+        let path = path.to_str().unwrap();
+        for args in [
+            &["status"][..],
+            &["run", "--", "echo", "ran"],
+            &["lease", "acquire", "gpu"],
+            &["gc", "--max-gb=1", "--dir=/nowhere/x"],
+            &["gc", "--max-gb=1", "--dir=/nowhere/x", "--dry-run"],
+        ] {
+            let ran = home.run(&[&["--state-dir", path], args].concat());
+            assert_eq!((ran.code, &*ran.out), (3, ""), "{state}: {}", ran.err);
+        }
+    }
+    let left: Vec<_> = fs::read_dir(&config).unwrap().collect();
+    assert_eq!(left.len(), 1, "only the configuration was there: {left:?}");
+    assert!(!home.0.join("elsewhere").exists());
+}
+
+#[test]
 fn a_broken_file_of_the_user_is_not_ignored() {
     let home = Home::new();
     home.configure("time_out = 5");

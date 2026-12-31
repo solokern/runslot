@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::{Error, Result, StateDir, guard, sys, sys::Dir};
+use crate::{Error, Result, guard, sys, sys::Dir};
 use std::{
     env, fs,
     os::unix::fs::MetadataExt,
@@ -68,11 +68,13 @@ const LIBRARY_CACHES: [&str; 3] = ["caches", "developer", "logs"];
 pub(crate) struct CacheDir {
     pub(crate) path: PathBuf,
     pub(crate) dir: Dir,
+    /// Device and inode.
+    id: (u64, u64),
 }
 
 impl CacheDir {
-    /// Opens a folder if it passes every check.
-    pub(crate) fn open(path: &Path, state: &StateDir) -> Result<Self> {
+    /// Opens a folder if it passes every check. The state folder does not have to exist.
+    pub(crate) fn open(path: &Path, state: &Path) -> Result<Self> {
         let shown = path.display();
         let refuse = |why: &str| Err(Error::refused(format!("{shown} {why}")));
         if path.components().any(|part| part == Component::ParentDir) {
@@ -83,11 +85,10 @@ impl CacheDir {
             return refuse("is a place for secrets, or a Git folder");
         }
         if let Some(link) = first_link(path) {
-            let real = fs::canonicalize(path).unwrap_or_default();
+            // Without a word about where it leads, which may be nobody's business.
             return refuse(&format!(
-                "goes through the symbolic link {}. If you mean {}, say so",
-                link.display(),
-                real.display()
+                "is a symlinked path: {} is a symbolic link. Name the folder itself",
+                link.display()
             ));
         }
         let home = env::var_os("HOME").map(PathBuf::from);
@@ -112,7 +113,6 @@ impl CacheDir {
         if home.as_deref().is_some_and(is_above) {
             return refuse("contains your home folder");
         }
-        let state = state.path();
         if is_above(state)
             || path
                 .ancestors()
@@ -123,8 +123,14 @@ impl CacheDir {
         if dir.look_at(".git".as_ref()).is_ok() {
             return refuse("is a Git checkout, not a cache");
         }
-        let path = path.clone();
-        Ok(Self { path, dir })
+        let (path, id) = (path.clone(), itself.id);
+        Ok(Self { path, dir, id })
+    }
+
+    /// True if the other one is this folder or is in it. Their paths do not tell: on most Macs,
+    /// `Cache` and `cache` are the same folder.
+    pub(crate) fn contains(&self, other: &Self) -> bool {
+        other.path.ancestors().any(|p| id(p) == Some(self.id))
     }
 }
 
@@ -241,7 +247,7 @@ mod tests {
     fn only_an_ordinary_cache_is_opened() {
         let scratch = Scratch::new();
         let path = |name: &str| scratch.path().join(name);
-        let state = StateDir::open(&path("caches/state")).unwrap();
+        let state = path("caches/state");
         for folder in [
             "caches/x",
             "repo/.git",
@@ -253,12 +259,14 @@ mod tests {
         }
         fs::write(path("file"), "").unwrap();
         symlink("caches", path("link")).unwrap();
+        symlink(".ssh", path("harmless")).unwrap();
         assert!(CacheDir::open(&path("caches/x"), &state).is_ok());
         assert!(CacheDir::open(&path("repo/target"), &state).is_ok());
         for (name, why) in [
             ("caches/../caches/x", "`..`"),
-            ("link", "symbolic link"),
-            ("link/x", "symbolic link"),
+            ("link", "symlinked path"),
+            ("link/x", "symlinked path"),
+            ("harmless", "symlinked path"),
             (".ssh/x", "secrets"),
             ("repo", "Git checkout"),
             ("repo/.git", "Git folder"),
@@ -267,13 +275,20 @@ mod tests {
             ("caches/state/x", "state of runslot"),
         ] {
             match CacheDir::open(&path(name), &state) {
-                Err(Error::Refused(text)) => assert!(text.contains(why), "{name}: {text}"),
+                Err(Error::Refused(text)) => {
+                    assert!(text.contains(why), "{name}: {text}");
+                    let is_given_away = text.contains(".ssh") && !name.contains(".ssh");
+                    assert!(!is_given_away, "{name}: {text}");
+                }
                 other => panic!("{name}: {other:?}"),
             }
         }
         let missing = CacheDir::open(&path("caches/none"), &state);
         assert!(matches!(missing, Err(Error::NotFound(_))));
         assert!(CacheDir::open(&path("file"), &state).is_err());
+        // A state folder that is still to come counts as well.
+        let later = path("caches/x/later/state");
+        assert!(CacheDir::open(&path("caches/x"), &later).is_err());
         let home = env::var_os("HOME").map(PathBuf::from).unwrap();
         for folder in home.ancestors() {
             let result = CacheDir::open(folder, &state);

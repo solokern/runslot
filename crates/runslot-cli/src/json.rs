@@ -6,11 +6,15 @@ use crate::{
     commands::Status,
     config::{Config, Setting},
     exit::Failure,
+    output::plain,
 };
 use runslot_core::{CleanedDir, Found, Lease, LeaseState, Name, Obstacle, Outcome, SlotStatus};
 use serde::Serialize;
-use serde_json::{Value, json};
-use std::{collections::BTreeMap, ffi::OsString, path::Path, time::Duration};
+use serde_json::{
+    Serializer, Value, json,
+    ser::{CharEscape, CompactFormatter, Formatter},
+};
+use std::{collections::BTreeMap, ffi::OsString, io, path::Path, time::Duration};
 
 const SCHEMA_VERSION: u32 = 1;
 
@@ -31,9 +35,43 @@ fn document(kind: &'static str, ok: bool, content: impl Serialize) -> String {
         ok,
         content,
     };
+    compact(&document) + "\n"
+}
+
+/// Any value as JSON on one line, with every string in it made [`plain`].
+pub(crate) fn compact(value: &impl Serialize) -> String {
+    let mut text = Vec::new();
+    let mut serializer = Serializer::with_formatter(&mut text, Plain);
     // Every key is a string and every number is finite, so this always works.
-    let text = serde_json::to_string(&document).unwrap_or_default();
-    text + "\n"
+    let written = value.serialize(&mut serializer);
+    let text = written.ok().and_then(|()| String::from_utf8(text).ok());
+    text.unwrap_or_default()
+}
+
+/// Replaces what [`plain`] replaces, in values and in keys. Escaping it is not enough: whoever
+/// decodes such a string and prints it has the character back.
+struct Plain;
+
+impl Formatter for Plain {
+    fn write_string_fragment<W>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
+    where
+        W: ?Sized + io::Write,
+    {
+        writer.write_all(plain(fragment).as_bytes())
+    }
+
+    fn write_char_escape<W>(&mut self, writer: &mut W, escape: CharEscape) -> io::Result<()>
+    where
+        W: ?Sized + io::Write,
+    {
+        match escape {
+            CharEscape::Quote | CharEscape::ReverseSolidus | CharEscape::Solidus => {
+                CompactFormatter.write_char_escape(writer, escape)
+            }
+            // All others are control characters.
+            _ => writer.write_all(b"?"),
+        }
+    }
 }
 
 /// A lease, and whether it still counts.
