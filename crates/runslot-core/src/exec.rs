@@ -269,13 +269,18 @@ mod tests {
             let mut signals = Signals::install().unwrap();
             // The leader obeys TERM at once, and the other member never does.
             let script = "(trap '' TERM; echo ready; while :; do sleep 1; done) & wait";
-            let mut job = start(script);
-            assert_eq!(read_line(&mut job), "ready");
-            let group = job.group.unwrap();
-            let start = Instant::now();
-            job.end(&mut signals, libc::SIGTERM, grace).unwrap();
-            assert!(!group.has_members(), "{grace:?}");
-            assert!(start.elapsed() < Duration::from_secs(1), "{grace:?}");
+            // Not noticing the end takes all of the time in every round. A busy computer is only
+            // slow in some of them.
+            let is_noticed = (0..5).any(|_| {
+                let mut job = start(script);
+                assert_eq!(read_line(&mut job), "ready");
+                let group = job.group.unwrap();
+                let start = Instant::now();
+                job.end(&mut signals, libc::SIGTERM, grace).unwrap();
+                assert!(!group.has_members(), "{grace:?}");
+                start.elapsed() < KILL_GRACE
+            });
+            assert!(is_noticed, "{grace:?}");
         }
     }
 

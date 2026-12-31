@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn lives_until_it_ends() {
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let mut child = crate::testing::sleeper();
         let process = Process::find(child.id()).unwrap();
         assert!(process.is_alive());
         assert_eq!(process.name().as_deref(), Some("sleep"));
