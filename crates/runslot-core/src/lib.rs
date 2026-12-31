@@ -51,7 +51,7 @@ mod slot;
 mod state;
 #[allow(
     unsafe_code,
-    reason = "signals, process groups, file events and folder handles have no safe API in std"
+    reason = "signals, new processes, process groups, file events and folder handles have no safe API in std"
 )]
 mod sys;
 #[cfg(test)]

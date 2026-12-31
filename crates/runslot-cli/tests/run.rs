@@ -12,8 +12,11 @@ use common::{Home, Ran, send, until, wait_for_lines};
 use serde_json::json;
 use std::{
     fs,
+    io::{BufRead, BufReader},
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
+    thread,
+    time::Duration,
 };
 
 #[test]
@@ -143,14 +146,68 @@ fn a_command_that_lost_its_runslot_keeps_the_slot() {
     send("-KILL", holding.child.id());
     let mut ran = home.script(&["--wait", "0", "--json"], "exit 0");
     until("the end of runslot", || {
-        ran = home.script(&["--wait", "0", "--json"], "exit 0");
-        ran.report()["slot"]["state"] == "orphaned"
+        // Not even while runslot is on its way out may somebody else have the slot.
+        assert_eq!((ran.code, &*ran.out), (75, ""), "{}", ran.err);
+        let is_over = ran.report()["slot"]["state"] == "orphaned";
+        if !is_over {
+            ran = home.script(&["--wait", "0", "--json"], "exit 0");
+        }
+        is_over
     });
-    assert_eq!(ran.code, 75);
     assert!(ran.err.contains("whose runslot was killed"), "{}", ran.err);
     let next = home.start(&["run", "--wait", "20", "--", "true"]);
     send("-KILL", holding.job.parse().unwrap());
     assert!(next.wait_with_output().unwrap().status.success());
+}
+
+/// The kernel lets go of the lock, and wakes up whoever waits for it, before the process that had
+/// it counts as dead.
+#[test]
+fn whoever_waits_is_not_fooled_by_a_dying_runslot() {
+    let home = Home::new();
+    for _ in 0..10 {
+        let holding = home.hold(&[]);
+        let mut next = home.start(&["run", "--wait", "20", "--", "true"]);
+        let mut lines = BufReader::new(next.stderr.take().unwrap()).lines();
+        let mut line = || lines.next().map(Result::unwrap).unwrap_or_default();
+        let held = line();
+        assert!(held.contains("is held by pid"), "{held}");
+        send("-KILL", holding.child.id());
+        let orphaned = line();
+        send("-KILL", holding.job.parse().unwrap());
+        assert!(orphaned.contains("whose runslot was killed"), "{orphaned}");
+        assert!(next.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn killed_at_any_moment_runslot_leaves_no_command_without_a_slot() {
+    let home = Home::new();
+    let pid = home.0.join("pid");
+    let script = format!("echo $$ > {}; exec sleep 60", pid.display());
+    for round in 0..40 {
+        let _ = fs::remove_file(&pid);
+        let mut runslot = home.start(&["run", "--", "/bin/sh", "-c", &script]);
+        thread::sleep(Duration::from_micros(200 * round));
+        send("-KILL", runslot.id());
+        runslot.wait().unwrap();
+        let mut ran = home.script(&["--wait", "0", "--json"], "exit 0");
+        until("an answer", || {
+            // A command that has not started yet keeps the lock until it notices.
+            let is_held = ran.code == 75 && ran.report()["slot"]["state"] == "held";
+            if is_held {
+                ran = home.script(&["--wait", "0", "--json"], "exit 0");
+            }
+            !is_held
+        });
+        if ran.code == 75 {
+            let job = &ran.report()["slot"]["holder"]["job"]["pid"];
+            send("-KILL", job.as_u64().unwrap().try_into().unwrap());
+        } else {
+            thread::sleep(Duration::from_millis(20));
+            assert!(!pid.exists(), "it runs without a slot, round {round}");
+        }
+    }
 }
 
 #[test]

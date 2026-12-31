@@ -100,7 +100,8 @@ impl HeldSlots {
         self.is_nested
     }
 
-    /// Writes down which process does the work.
+    /// Writes down which process does the work. Only once that is done may it start with it: if
+    /// this process is killed, the record is all that keeps others out of the slot.
     ///
     /// # Errors
     ///
@@ -292,10 +293,11 @@ fn look(state: &StateDir, name: &Name) -> Result<SlotStatus> {
 }
 
 /// The last holder, if it left without a word and its command still runs.
-fn orphan(file: &File) -> Option<Holder> {
-    let holder = read(file)?;
-    let has_job = holder.job.as_ref().is_some_and(Process::is_alive);
-    (has_job && !holder.process.is_alive()).then_some(holder)
+///
+/// Whoever asks has the lock, so the holder is gone. It may still look alive: a process that is
+/// killed loses its locks a moment before it ends.
+fn orphan(file: &Locked) -> Option<Holder> {
+    read(file).filter(|holder| holder.job.as_ref().is_some_and(Process::is_alive))
 }
 
 /// Half a text, or none at all, is as good as an unknown holder.
@@ -305,9 +307,11 @@ pub(crate) fn read(file: &File) -> Option<Holder> {
 
 pub(crate) fn write(file: &File, holder: &Holder) -> Result<()> {
     let text = serde_json::to_vec(holder).map_err(io::Error::from);
+    // Emptying the file first would leave a moment in which it names nobody. Others would look at it
+    // then, and it would stay like that if this process was killed.
     let written = text.and_then(|text| {
-        file.set_len(0)?;
-        file.write_all_at(&text, 0)
+        file.write_all_at(&text, 0)?;
+        file.set_len(text.len() as u64)
     });
     written.map_err(Error::io("write down who holds the slot"))
 }
@@ -384,10 +388,13 @@ mod tests {
         // Nothing is left of the attempt.
         drop(try_take(&state, &request(&["c"])).unwrap());
         drop(held);
-        let all = slots(&state).unwrap();
-        assert_eq!(all.len(), 3);
-        assert!(all.iter().all(|s| s.state == SlotState::Free));
-        assert!(all.iter().all(|s| s.holder.is_none()));
+        // The attempt that gave up still gets the lock of `a`, and lets go of it at once.
+        let is_free = |s: &SlotStatus| s.state == SlotState::Free && s.holder.is_none();
+        let deadline = Deadline::after(Duration::from_secs(20));
+        while !slots(&state).unwrap().iter().all(is_free) {
+            thread::sleep(deadline.left(Duration::from_millis(2)).unwrap());
+        }
+        assert_eq!(slots(&state).unwrap().len(), 3);
     }
 
     #[test]
@@ -433,6 +440,23 @@ mod tests {
         job.0.kill().unwrap();
         job.0.wait().unwrap();
         assert!(waiter.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_holder_without_the_lock_is_as_good_as_dead() {
+        let scratch = Scratch::new();
+        let state = StateDir::open(&scratch.path().join("state")).unwrap();
+        let job = Job(Command::new("sleep").arg("30").spawn().unwrap());
+        let mut held = try_take(&state, &request(&["a"])).unwrap();
+        held.record_job(Process::find(job.0.id()).unwrap()).unwrap();
+        // Killed, and the kernel has closed its files, but it has not ended yet.
+        held.files.clear();
+        let Err(Obstacle::Slot(slot)) = try_take(&state, &request(&["a"])) else {
+            panic!("the command still runs");
+        };
+        assert_eq!(slot.state, SlotState::Orphaned);
+        drop(job);
+        assert!(try_take(&state, &request(&["a"])).is_ok());
     }
 
     #[test]

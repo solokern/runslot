@@ -58,13 +58,16 @@ pub struct Outcome {
 
 /// Runs the command and waits for it. Its input and output are those of this process.
 ///
-/// `on_start` learns which process it is. Signal handlers belong to the whole process, so a second
-/// call waits until the first is done. While a call is active, HUP, INT, QUIT and TERM cancel the
-/// command instead of this process.
+/// `on_start` learns which process it is, before that does anything. If `on_start` fails, or if this
+/// process is killed before it is done, the command never runs. Only after that does it turn out
+/// whether the command can be started.
+///
+/// Signal handlers belong to the whole process, so a second call waits until the first is done.
+/// While a call is active, HUP, INT, QUIT and TERM cancel the command instead of this process.
 ///
 /// # Errors
 ///
-/// If supervising fails, or `on_start` does. The command is ended first. A command that cannot be
+/// If `on_start` fails, or if supervising does. The command is ended first. A command that cannot be
 /// started is an [`Outcome`] with code 126 or 127.
 pub fn run(spec: &RunSpec, on_start: &mut dyn FnMut(Process) -> Result<()>) -> Result<Outcome> {
     // A background group that reads from the terminal is stopped, and would hang.
@@ -73,9 +76,11 @@ pub fn run(spec: &RunSpec, on_start: &mut dyn FnMut(Process) -> Result<()>) -> R
     } else {
         Stdio::inherit()
     };
-    supervise(spec, input, Stdio::inherit(), &mut |child| {
-        // It may have ended already, and then there is nothing to write down.
-        Process::find(child.id()).map_or(Ok(()), &mut *on_start)
+    supervise(spec, input, Stdio::inherit(), |command| {
+        sys::spawn_noted(command, |pid| {
+            // Somebody may have killed it already, and then there is nothing to write down.
+            Process::find(pid).map_or(Ok(()), on_start)
+        })
     })
 }
 
@@ -85,18 +90,18 @@ pub(crate) fn capture(spec: &RunSpec, max_bytes: u64) -> Result<(Outcome, Vec<u8
     use std::{io::Read, sync::mpsc, thread};
 
     let (sender, receiver) = mpsc::sync_channel(1);
-    let mut read = |child: &mut Child| {
-        let (output, sender) = (child.stdout.take(), sender.clone());
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(output) = output {
+    let outcome = supervise(spec, Stdio::null(), Stdio::piped(), |mut command| {
+        let mut child = command.spawn();
+        let output = child.as_mut().ok().and_then(|child| child.stdout.take());
+        if let Some(output) = output {
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
                 let _ = output.take(max_bytes).read_to_end(&mut bytes);
-            }
-            let _ = sender.send(bytes);
-        });
-        Ok(())
-    };
-    let outcome = supervise(spec, Stdio::null(), Stdio::piped(), &mut read)?;
+                let _ = sender.send(bytes);
+            });
+        }
+        Ok(child)
+    })?;
     if outcome.not_started.is_some() {
         return Ok((outcome, Vec::new()));
     }
@@ -111,7 +116,7 @@ fn supervise(
     spec: &RunSpec,
     input: Stdio,
     output: Stdio,
-    on_start: &mut dyn FnMut(&mut Child) -> Result<()>,
+    spawn: impl FnOnce(Command) -> Result<io::Result<Child>>,
 ) -> Result<Outcome> {
     let mut signals = Signals::install().map_err(Error::io("watch for signals"))?;
     let start = Instant::now();
@@ -122,7 +127,7 @@ fn supervise(
         .stdin(input)
         .stdout(output)
         .process_group(0);
-    let mut job = match command.spawn() {
+    let mut job = match spawn(command)? {
         Ok(leader) => Job::new(leader),
         Err(e) => {
             return Ok(Outcome {
@@ -137,15 +142,12 @@ fn supervise(
             });
         }
     };
-    let result = on_start(&mut job.leader).and_then(|()| {
-        let outcome = job.wait(spec, &mut signals, start);
-        outcome.map_err(Error::io("supervise the command"))
-    });
-    if result.is_err() {
+    let outcome = job.wait(spec, &mut signals, start);
+    if outcome.is_err() {
         // Leave nothing running that nobody is watching.
         let _ = job.end(&mut signals, libc::SIGTERM, CANCEL_GRACE);
     }
-    result
+    outcome.map_err(Error::io("supervise the command"))
 }
 
 /// The command, which leads a process group.
